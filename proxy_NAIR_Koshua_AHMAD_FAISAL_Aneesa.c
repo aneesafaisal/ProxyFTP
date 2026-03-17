@@ -35,7 +35,6 @@ int main() {
     char buffer[MAXBUFFERLEN];       // Tampon de communication entre le client et le serveur
     
     // Initialisation de la socket de RDV IPv4/TCP
-    // Attend les connections
     descSockRDV = socket(AF_INET, SOCK_STREAM, 0);
     if (descSockRDV == -1) {
          perror("Erreur création socket RDV\n");
@@ -58,7 +57,6 @@ int main() {
          exit(1);
      }
      // Publication de la socket
-     // bind() attaches a socket to a local ip address n port number
      ecode = bind(descSockRDV, res->ai_addr, res->ai_addrlen);
      if (ecode == -1) {
          perror("Erreur liaison de la socket de RDV");
@@ -85,7 +83,6 @@ int main() {
      printf("Le port d'ecoute est: %s\n", serverPort);
 
      // Definition de la taille du tampon contenant les demandes de connexion
-     // Mise en place d'une salle d'attente
      ecode = listen(descSockRDV, LISTENLEN);
      if (ecode == -1) {
          perror("Erreur initialisation buffer d'écoute");
@@ -95,47 +92,44 @@ int main() {
     // --- BOUCLE PRINCIPALE ---
     while (true) {
         len = sizeof(struct sockaddr_storage);
-     // Attente connexion du client
-     // Lorsque demande de connexion, creation d'une socket de communication avec le client
-     // Control connection (client to/from proxy) --> ftp commands and replies
-     descSockCOM = accept(descSockRDV, (struct sockaddr *) &from, &len);
-     if (descSockCOM == -1){
-         perror("Erreur accept\n");
-         exit(6);
-     }
+        // Attente connexion du client
+        // Lorsque demande de connexion, creation d'une socket de communication avec le client
+        descSockCOM = accept(descSockRDV, (struct sockaddr *) &from, &len); // Attendre un client pour connecter au proxy
+        if (descSockCOM == -1){
+            perror("Erreur accept\n");
+            exit(6);
+        }
 
         pid_t pid = fork();
         if (pid < 0) { perror("Erreur fork"); close(descSockCOM); continue; }
 
         if (pid == 0) { 
-            // --- Processus enfant ---
             close(descSockRDV);
 
             char username[128], servername[128];
-            int descSockServeur;
-
-            // 1. Welcome client
+            int descSockServeur; // Socket de controle côté proxy-serveur
+ 
             sprintf(buffer, "220 Welcome to Proxy FTP\r\n");
             write(descSockCOM, buffer, strlen(buffer));
 
-            // 2. USER command
+            // 2. Commande USER par le client
             ecode = read(descSockCOM, buffer, MAXBUFFERLEN - 1);
             if (ecode <= 0) exit(0);
             buffer[ecode] = '\0';
             if (sscanf(buffer, "USER %[^@]@%s", username, servername) != 2) exit(0);
             servername[strcspn(servername, "\r\n")] = 0;
 
-            // 3. Connect to real server
+            // 3. Se connecter au serveur ftp.fr.debian.org
             if (connect2Server(servername, "21", &descSockServeur) == -1) exit(3);
             read(descSockServeur, buffer, MAXBUFFERLEN - 1);
 
-            // 4. Forward USER (login only)
+            // 4. Transférer la commande USER avec le username saisi
             sprintf(buffer, "USER %s\r\n", username);
             write(descSockServeur, buffer, strlen(buffer));
             ecode = read(descSockServeur, buffer, MAXBUFFERLEN - 1);
             write(descSockCOM, buffer, ecode);
 
-            // 5. PASS command
+            // 5. Commande PASS saisi par le client
             ecode = read(descSockCOM, buffer, MAXBUFFERLEN - 1);
             if (ecode <= 0) exit(0);
             buffer[ecode] = '\0';
@@ -145,7 +139,7 @@ int main() {
             write(descSockCOM, buffer, ecode);
 
             // --- VARIABLES ÉTAT FTP ---
-            bool dataReady = false;
+            bool dataReady = false; // Pour savoir si le client a envoyé la commande PORT
             char clientDataIP[16] = {0}, clientDataPort[8] = {0};
             char serverDataIP[16] = {0}, serverDataPort[8] = {0};
 
@@ -177,9 +171,8 @@ int main() {
                     dataReady = true;
                     continue;
                 }
-                else if (strncmp(buffer, "LIST", 4) == 0 ||
-                         strncmp(buffer, "NLST", 4) == 0 ||
-                         strncmp(buffer, "RETR", 4) == 0) {
+                else if (strncmp(buffer, "LIST", 4) == 0) {
+                    
                     if (!dataReady) {
                         write(descSockCOM, "425 Use PORT first.\r\n", 22);
                         continue;
@@ -197,11 +190,11 @@ int main() {
                     // Envoi commande au serveur
                     write(descSockServeur, buffer, strlen(buffer));
 
-                    // Relayer 150
+                    // Relayer 150 càd le client/server peut commencer à echanger des données
                     ecode = read(descSockServeur, buffer, MAXBUFFERLEN - 1);
                     write(descSockCOM, buffer, ecode);
 
-                    // Transfert DATA
+                    // Transfert des données
                     int nbRead;
                     while ((nbRead = read(sockDataServ, buffer, MAXBUFFERLEN)) > 0) {
                         write(sockDataCli, buffer, nbRead);
@@ -210,14 +203,14 @@ int main() {
                     close(sockDataServ);
                     close(sockDataCli);
 
-                    // Relayer 226
+                    // Relayer 226 pour indiquer que le transfert des données a réussi
                     ecode = read(descSockServeur, buffer, MAXBUFFERLEN - 1);
                     write(descSockCOM, buffer, ecode);
 
                     dataReady = false;
                 }
                 else {
-                    // Commandes standard : juste relayer
+                    // Autres commandes
                     write(descSockServeur, buffer, strlen(buffer));
                     ecode = read(descSockServeur, buffer, MAXBUFFERLEN - 1);
                     write(descSockCOM, buffer, ecode);
@@ -228,8 +221,7 @@ int main() {
             close(descSockCOM);
             exit(0);
         } else {
-            // --- Processus parent ---
-            close(descSockCOM);
+            close(descSockCOM); 
         }
     }
 
